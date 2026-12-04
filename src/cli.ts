@@ -14,9 +14,12 @@ import { consistency, group, review } from "./review.js";
 import { converse, converseAll, parseJson } from "./run.js";
 import { blocked } from "./sandbox.js";
 import { registered, scenarioProfile, setCurrentFile, type Registered } from "./scenario.js";
+import { parseArgs, type Flags } from "./cli-args.js";
 import { render } from "./trace.js";
+import { readTraceFiles, removeTraceFile, writeTraceFile } from "./trace-storage.js";
 import type { FailureMode, Profile, Trace } from "./types.js";
 import { describe, modeRates, variance } from "./variance.js";
+import { runVoiceReplayCommand } from "./voice-replay-command.js";
 
 const VERSION = "0.1.8";
 const tty = process.stdout.isTTY;
@@ -30,6 +33,8 @@ ${bold("Start here")}
 
 ${bold("Day to day")}
   create-evals find                 run your agent on realistic cases, review every run, list what went wrong
+  create-evals voice-replay <fixture.json> --voice-replay-project <path> --python <exe>
+                                    run one LiveKit Voice Replay fixture (requires a running worker)
   create-evals test                 run the tests in evals/ (--tier always in CI)
   create-evals hook                 run them before every commit (optional)
   create-evals ci                   run them in GitHub Actions (optional)
@@ -51,28 +56,6 @@ ${bold("Building blocks")} (the skill uses these)
 
 Options: --config <file>, --model <id> (review/group), --user-model <id>, --concurrency <n>
 Docs: https://github.com/AgnostAI/create-evals`;
-
-interface Flags {
-  _: string[];
-  [k: string]: string | boolean | string[];
-}
-
-const BOOLEAN_FLAGS = ["all", "help", "version", "full", "function", "json", "precommit", "no-consistency", "no-baseline", "keep", "yes", "python"];
-
-function parse(argv: string[]): Flags {
-  const f: Flags = { _: [] };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]!;
-    if (a === "-h") f.help = true;
-    else if (!a.startsWith("--")) f._.push(a);
-    else {
-      const [name, inline] = a.slice(2).split(/=(.*)/s) as [string, string | undefined];
-      if (BOOLEAN_FLAGS.includes(name)) f[name] = true;
-      else f[name] = inline ?? argv[++i] ?? "";
-    }
-  }
-  return f;
-}
 
 /** A positive integer flag, or the fallback. Anything else is a usage error. */
 function count(f: Flags, name: string, fallback: number): number {
@@ -106,21 +89,18 @@ function readJson<T>(file: string): T {
 }
 
 function saveTrace(t: Trace, kind: "runs" | "tests" | "checks" = "runs") {
-  mkdirSync(tracesDir(kind), { recursive: true });
-  writeFileSync(path.join(tracesDir(kind), `${t.id}.json`), JSON.stringify(t, null, 2) + "\n");
+  return writeTraceFile(tracesDir(kind), t);
 }
 
 /** Traces from `run` (what review and group use), or from every source (for `show`). */
 function allTraces(kinds: ("runs" | "tests" | "checks")[] = ["runs"]): Trace[] {
   return kinds
-    .flatMap((k) => (existsSync(tracesDir(k)) ? readdirSync(tracesDir(k)).filter((f) => f.endsWith(".json")).map((f) => path.join(tracesDir(k), f)) : []))
-    .flatMap((f) => {
-      try {
-        return [JSON.parse(readFileSync(f, "utf8")) as Trace];
-      } catch {
-        console.log(yellow(`! skipping unreadable trace ${path.relative(root, f)}`));
-        return [];
+    .flatMap((kind) => {
+      const { traces, skippedPaths } = readTraceFiles(tracesDir(kind));
+      for (const filePath of skippedPaths) {
+        console.log(yellow(`! skipping unreadable trace ${path.relative(root, filePath)}`));
       }
+      return traces;
     })
     .sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? ""));
 }
@@ -640,7 +620,9 @@ function cmdDrop(f: Flags) {
       console.log(yellow(`! no trace ${id}`));
       continue;
     }
-    for (const k of ["runs", "tests", "checks"] as const) rmSync(path.join(tracesDir(k), `${t.id}.json`), { force: true });
+    for (const k of ["runs", "tests", "checks"] as const) {
+      removeTraceFile(tracesDir(k), t.id);
+    }
     console.log(dim(`· dropped ${t.id}`));
   }
 }
@@ -857,7 +839,7 @@ async function cmdAblate(f: Flags) {
 }
 
 async function main() {
-  const f = parse(process.argv.slice(2));
+  const f = parseArgs(process.argv.slice(2));
   if (f.version) return console.log(VERSION);
   if (typeof f.config === "string") configPath = f.config;
   // What create-evals' own model calls cost, after any command that made some.
@@ -876,6 +858,7 @@ async function main() {
   if (cmd === "import") return cmdImport(f);
   if (cmd === "ablate") return cmdAblate(f);
   if (cmd === "run") return cmdRun(f);
+  if (cmd === "voice-replay") return cmdVoiceReplay(f);
   if (cmd === "review") return cmdReview(f);
   if (cmd === "group") return cmdGroup(f);
   if (cmd === "show") return cmdShow(f);
@@ -886,6 +869,43 @@ async function main() {
   if (cmd === "hook") return cmdHook();
   if (cmd === "ci") return cmdCi();
   fail(`Unknown command "${cmd}". Run create-evals --help.`);
+}
+
+async function cmdVoiceReplay(f: Flags) {
+  const fixturePath = f._[1];
+  if (!fixturePath) fail("Usage: create-evals voice-replay <fixture.json> --voice-replay-project <path> --python <exe>");
+  if (typeof f["voice-replay-project"] !== "string" || !f["voice-replay-project"]) {
+    fail("--voice-replay-project is required.");
+  }
+  if (typeof f.python !== "string" || !f.python) fail("--python is required.");
+
+  const numberFlag = (name: string, fallback: number): number => {
+    if (f[name] === undefined) return fallback;
+    const value = Number(f[name]);
+    if (!Number.isFinite(value) || value <= 0) fail(`--${name} must be a positive number.`);
+    return value;
+  };
+  if (!f.deployment) {
+    console.warn(yellow("Warning: --deployment was omitted. LiveKit may dispatch to production while a development worker is registered under a separate deployment."));
+  }
+
+  const result = await runVoiceReplayCommand({
+    fixturePath,
+    voiceReplayProject: f["voice-replay-project"],
+    python: f.python,
+    agentName: typeof f["agent-name"] === "string" ? f["agent-name"] : "voice-replay-agent",
+    deployment: typeof f.deployment === "string" ? f.deployment : undefined,
+    readinessTimeout: numberFlag("readiness-timeout", 60),
+    pollingInterval: numberFlag("polling-interval", 0.5),
+    responseTimeout: numberFlag("response-timeout", 30),
+    cleanupTimeout: numberFlag("cleanup-timeout", 30),
+    timeout: numberFlag("timeout", 240),
+  });
+  const tracePath = saveTrace(result.trace);
+  showTrace(result.trace, f);
+  console.log(dim(`Saved trace to ${path.relative(root, tracePath)}`));
+  if (result.reportPath) console.log(dim(`Voice Replay report: ${result.reportPath}`));
+  process.exitCode = result.exitCode;
 }
 
 main().catch((e) => fail(e?.stack ?? String(e)));

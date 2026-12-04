@@ -155,6 +155,26 @@ Most cases should be ordinary inputs doing ordinary things. Many real failures s
 
 ## 3. Run, review, group
 
+#### Live Voice Replay (single fixture)
+
+For an audio-backed LiveKit agent with the standalone Voice Replay project, start its LiveKit worker first, then run one fixture through the existing Python runner:
+
+```bash
+node dist/cli.js voice-replay ../voice-replay-agent/replay-fixtures/caller-intro.json \
+  --voice-replay-project ../voice-replay-agent \
+  --python ../voice-replay-agent/.venv/bin/python \
+  --agent-name voice-replay-agent \
+  --deployment <registered-deployment> \
+  --readiness-timeout 60 --polling-interval 0.5 \
+  --response-timeout 30 --cleanup-timeout 30 --timeout 240
+```
+
+`--voice-replay-project` and `--python` are required. The worker must already be running; this command does not start it. The Python project reads LiveKit credentials from its own `.env.local`, and subprocess output is suppressed because it can contain transcripts. The subprocess receives only runtime/platform variables from an explicit allowlist; API/cloud credentials and certificate/proxy overrides from the parent environment are not inherited. Put any required proxy or custom certificate settings in the Python project's `.env.local`. Set `--deployment` to target the worker's registered deployment. If omitted, a warning explains that the Python runner may dispatch to production while a development worker is registered separately. The timeout flags default to 60 seconds for readiness, 0.5 seconds for polling, 30 seconds for response capture and cleanup, and 240 seconds for the whole subprocess. The trace is saved in `.create-evals/traces/` and displayed with the regular trace renderer. This is a single-fixture live run; it does not start multi-fixture orchestration.
+
+The command provides the Python runner with a temporary fixture directory containing only a symlink to the selected fixture. This preserves paths to the original WAV and baseline files. Python's per-invocation regression report remains in `replay-regression-reports/`; valid reports are used even when Python exits 1 for a regression. If no replay result exists, the saved trace has no invented transcript and reports `NOT_EVALUATED` behaviour.
+
+**Privacy:** Successful traces can contain caller and assistant transcripts, evaluation metadata, and references to the recorded audio; traces are saved locally in `.create-evals/traces/`. Running `review` may send trace contents, including transcripts, to the configured model provider. Obtain appropriate consent, and avoid replaying sensitive recordings or sharing traces containing personal information. A replay streams the WAV to the LiveKit room for the agent; it does not by itself upload the recording to the create-evals review model provider.
+
 ```bash
 npx -y create-evals find        # = run + review + group
 # or step by step:
