@@ -8,6 +8,7 @@ Run from the agent's repo root, as `npx create-evals <command>`. Nothing needs i
 |---|---|
 | `create-evals` (no arguments) | Installs the skill: `.claude/skills/create-evals/SKILL.md` (Claude Code) and a section in `AGENTS.md` (Codex, Cursor, others), then says what to do next. In a terminal it lists the files and asks first (`--yes` skips the question). |
 | `create-evals find` | `run`, then `review`, then `group`: from profiles to "here's what's broken". |
+| `create-evals voice-replay <fixture.json> --voice-replay-project <path> --python <exe> [options]` | Runs one existing Voice Replay fixture against a fresh LiveKit session, saves the resulting native trace, and displays it. Requires the Python Voice Replay project and an already-running LiveKit agent worker. |
 | `create-evals docs` | Prints this reference (bundled with the package). |
 | `create-evals init [--function] [--python]` | Writes `evals/agent.ts` (a chat binding, or a one-input function binding with `--function`) and `evals/create-evals.json`, and gitignores `.create-evals/`. In a Python repo (Python project files, no `package.json`), or with `--python`, the binding starts `evals/run_agent.py` through `spawnSession`, and that runner is written too. Existing files are kept. |
 | `create-evals check [--message m] [--agent a]` | Runs one short conversation (2 turns, or exactly one message with `--message`) and prints it with every event, for each agent in the binding (or the one named). Fails on agent errors, empty replies and blocked requests. Says how many of the agent's own model calls were recorded. Warns when no events, model calls or end state were recorded (for a function agent: when its reply isn't JSON), and when recorded tool calls have no input or no result (usually a recorder bug the reviewer would take at face value). |
@@ -24,6 +25,35 @@ Run from the agent's repo root, as `npx create-evals <command>`. Nothing needs i
 | `create-evals ci` | Writes `.github/workflows/evals.yml` running the `always` evals (never overwrites one). Needs the `ANTHROPIC_API_KEY` secret. |
 | `create-evals list [--json]` | Every run trace on one screen: first input, last output (or review summary), end state, outcome, problems, then the inputs that got different answers across repeated runs. `--json` prints `{ runs: [{ id, agent, profile, input, output, ended, turns, checks, problems, lastReply, state, error }], variance: [{ agent, profile, runs, strong, fields: [{ field, kind, values: [[value, count]] }], reviewed?, withProblems? }] }`. A field counts when it's decision-shaped in every run: named in the agent's `decisions` (`kind: "declared"`; then nothing else counts), or, without that, a yes/no (`boolean`), a status-like identifier (`enum`: `qualified`, `not_relevant`), a short label (`label`: at most 3 words, not a URL), a `number`, or a short `list` of labels. Free text never counts. `strong` means a declared field, or a yes/no or status outside a list, flipped; those inputs are listed first, and the rest are summarized on one line. For a function run, `input` is the profile's input and `output` the parsed JSON reply. |
 | `create-evals status` | Counts traces, reviews and failure modes. |
+
+### Live Voice Replay
+
+This command delegates LiveKit session creation, audio replay, and evaluation to the existing Python Voice Replay project. It does not start the agent worker; start the worker separately before running it. Python loads LiveKit credentials from that project's `.env.local`. The child process receives only an allowlist of runtime and platform variables; parent API/cloud credentials and certificate/proxy overrides are not inherited. If the Python project requires proxy or custom certificate settings, configure them in that project's `.env.local`. The command does not print subprocess output, which may contain transcripts.
+
+```bash
+node dist/cli.js voice-replay ../voice-replay-agent/replay-fixtures/caller-intro.json \
+  --voice-replay-project ../voice-replay-agent \
+  --python ../voice-replay-agent/.venv/bin/python \
+  --agent-name voice-replay-agent \
+  --deployment <registered-deployment> \
+  --readiness-timeout 60 \
+  --polling-interval 0.5 \
+  --response-timeout 30 \
+  --cleanup-timeout 30 \
+  --timeout 240
+```
+
+Options:
+
+- `--voice-replay-project <path>` and `--python <executable>` are required.
+- `--agent-name` defaults to `voice-replay-agent`.
+- `--deployment` selects a LiveKit deployment. If omitted, the command warns because the Python runner may target production while a development worker is registered separately.
+- `--readiness-timeout`, `--polling-interval`, `--response-timeout`, and `--cleanup-timeout` are passed to the Python runner; defaults are 60, 0.5, 30, and 30 seconds.
+- `--timeout` bounds the whole Python subprocess; default 240 seconds. Timeout handling interrupts the process and escalates to termination if needed.
+
+The selected fixture is exposed to Python through a temporary one-file fixture directory, so its WAV and baseline references remain relative to the original fixture. Python writes a unique report under `replay-regression-reports/`; the command reads that report from the per-invocation directory and saves a create-evals trace under `.create-evals/traces/`. A valid report remains authoritative even when Python exits with a regression-failure code. Without a replay result, the command saves a failure trace with no fabricated transcript and marks behaviour `NOT_EVALUATED`.
+
+**Privacy:** Successful traces can contain caller and assistant transcripts, evaluation metadata, and references to the recorded audio; traces are saved locally in `.create-evals/traces/`. Running `review` may send trace contents, including transcripts, to the configured model provider. Obtain appropriate consent, and avoid replaying sensitive recordings or sharing traces containing personal information. A replay streams the WAV to the LiveKit room for the agent; it does not by itself upload the recording to the create-evals review model provider.
 
 ## Config
 
