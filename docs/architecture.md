@@ -49,7 +49,7 @@ create-evals run
 |---|---|---|
 | `evals/agent.ts` | coding agent | the binding: how to start a conversation and send a message |
 | `evals/create-evals.json` | coding agent | `replace`, `allowHosts`, `env`, `envFile`, `now`, `cwd`, `concurrency`, `models` |
-| `.create-evals/profiles.json` | coding agent, or `import` from real records | simulated users and inputs |
+| `.create-evals/profiles.json` | coding agent, or `import` from real records or Agnost conversations | simulated users and inputs |
 | `.create-evals/traces/*.json` | `run`, `test`, `check` | one conversation each: turns, events, end state, checks, review |
 | `.create-evals/failures.json` | `group` | failure modes with counts, traces and the rule each breaks |
 | `evals/evals.md` | coding agent, edited by the developer | what the agent must and mustn't do, in plain English |
@@ -81,6 +81,7 @@ src/
   review.ts     review(), group(), consistency()
   variance.ts   same input, different answers; failure-mode rates per input
   import.ts     real records (JSONL, JSON, CSV) → profiles
+  agnost.ts    Agnost conversations → profiles (read-only API, pagination, user-message mapping)
   ablate.ts     temp copy of the repo with one change, for `ablate`
   checks.ts     basic checks that need no model
   trace.ts      render a trace as text

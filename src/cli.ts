@@ -6,6 +6,7 @@ import { createInterface } from "node:readline/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyPatch, copyRepo, removeText } from "./ablate.js";
 import type { AgentDefinition } from "./agent.js";
+import { importFromAgnost } from "./agnost.js";
 import { installHook, writeWorkflow, type Step } from "./ci.js";
 import { readRecords, toProfiles } from "./import.js";
 import { DEFAULT_MODELS, keyFor, usageLine } from "./llm.js";
@@ -37,7 +38,7 @@ ${bold("Day to day")}
 ${bold("Building blocks")} (the skill uses these)
   init [--function] [--python]      scaffold evals/agent.ts (+ evals/run_agent.py in a Python repo) and ${CONFIG_PATH}
   check [--message m] [--agent a]   run the example input (or one short chat), to prove the setup works
-  import <file> [--input-field f]   real records (JSONL, JSON, CSV) → profiles: replay production inputs
+  import <file>|--from agnost        real records or Agnost conversations → replayable profiles
   run [--profiles f] [--only a,b] [--repeat n] [--agent a]
   review [--all] [--concurrency n]  note what went wrong in each new trace (6 at a time by default)
   group [--no-consistency]          merge the notes into failure modes, and compare agents and inputs for
@@ -147,6 +148,15 @@ async function setup(): Promise<{ config: Config; agents: AgentDefinition[] }> {
 function attempt<T>(fn: () => T): T {
   try {
     return fn();
+  } catch (e) {
+    fail((e as Error).message);
+  }
+}
+
+/** The async version of attempt(): report a failed operation plainly, without a stack. */
+async function attemptAsync<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
   } catch (e) {
     fail((e as Error).message);
   }
@@ -778,21 +788,46 @@ async function cmdTest(f: Flags) {
   if (blocking) process.exit(1);
 }
 
-/** Real records → profiles, merged into profiles.json (same id: the imported one wins). */
-function cmdImport(f: Flags) {
+/** Real records or Agnost conversations → profiles, merged into profiles.json (same id: the imported one wins). */
+async function cmdImport(f: Flags) {
   const file = f._[1];
-  if (!file) fail("Usage: create-evals import <file.jsonl|.json|.csv|-> [--input-field f] [--id-field f] [--agent a] [--kind chat|function] [--limit n]");
-  if (f.kind !== undefined && !["chat", "function"].includes(String(f.kind))) fail(`--kind must be "chat" or "function", got "${f.kind}"`);
-  const profiles = attempt(() =>
-    toProfiles(readRecords(file === "-" ? "-" : path.resolve(root, file)), {
-      agent: f.agent as string | undefined,
-      inputField: f["input-field"] as string | undefined,
-      idField: f["id-field"] as string | undefined,
-      kind: f.kind as "chat" | "function" | undefined,
-      limit: count(f, "limit", 200),
-    }),
-  );
-  if (!profiles.length) fail(`No records in ${file}.`);
+  const from = f.from;
+  let profiles: Profile[];
+  let source = file === "-" ? "stdin" : file;
+  let skipped = 0;
+
+  if (from !== undefined) {
+    if (typeof from !== "string" || from !== "agnost") fail('The only supported import source is "--from agnost".');
+    if (file) fail("Don't pass a file with --from agnost.");
+    if (f["input-field"] !== undefined || f["id-field"] !== undefined || f.kind !== undefined) fail("--input-field, --id-field and --kind aren't supported with --from agnost.");
+    const limit = count(f, "limit", 200);
+    const imported = await attemptAsync(() =>
+      importFromAgnost({
+        apiKey: process.env.AGNOST_API_KEY || "",
+        agent: f.agent as string | undefined,
+        timeRange: f["time-range"] as string | undefined,
+        limit,
+      }),
+    );
+    profiles = toProfiles(imported.records, { agent: f.agent as string | undefined, kind: "chat", limit });
+    source = "Agnost";
+    skipped = imported.skipped;
+    if (!profiles.length) fail(`No conversations with user messages found in Agnost${f.agent ? ` for agent "${f.agent}"` : ""}.`);
+  } else {
+    if (!file) fail("Usage: create-evals import <file.jsonl|.json|.csv|-> [--input-field f] [--id-field f] [--agent a] [--kind chat|function] [--limit n], or --from agnost [--agent a] [--time-range r] [--limit n]");
+    if (f.kind !== undefined && !["chat", "function"].includes(String(f.kind))) fail(`--kind must be "chat" or "function", got "${f.kind}"`);
+    profiles = attempt(() =>
+      toProfiles(readRecords(file === "-" ? "-" : path.resolve(root, file)), {
+        agent: f.agent as string | undefined,
+        inputField: f["input-field"] as string | undefined,
+        idField: f["id-field"] as string | undefined,
+        kind: f.kind as "chat" | "function" | undefined,
+        limit: count(f, "limit", 200),
+      }),
+    );
+    if (!profiles.length) fail(`No records in ${file}.`);
+  }
+
   const out = path.resolve(root, (f.out as string) || path.join(DIR, "profiles.json"));
   const existing = existsSync(out) ? readJson<{ profiles: Profile[] }>(out).profiles : [];
   const ids = new Set(profiles.map((p) => p.id));
@@ -800,7 +835,8 @@ function cmdImport(f: Flags) {
   writeFileSync(out, JSON.stringify({ profiles: [...existing.filter((p) => !ids.has(p.id)), ...profiles] }, null, 2) + "\n");
   const chats = profiles.filter((p) => p.input === undefined).length;
   const kinds = [profiles.length - chats && `${profiles.length - chats} inputs`, chats && `${chats} replayed conversations`].filter(Boolean).join(", ");
-  console.log(green(`✔ ${profiles.length} profiles from ${file === "-" ? "stdin" : file} (${kinds}) → ${path.relative(root, out)}${existing.length ? `, alongside ${existing.filter((p) => !ids.has(p.id)).length} existing` : ""}`));
+  const skippedNote = skipped ? `; ${skipped} without user messages skipped` : "";
+  console.log(green(`✔ ${profiles.length} profiles from ${source} (${kinds}${skippedNote}) → ${path.relative(root, out)}${existing.length ? `, alongside ${existing.filter((p) => !ids.has(p.id)).length} existing` : ""}`));
   console.log(dim(`Check one (they're named real-…), then: create-evals run --only ${profiles[0]!.id}`));
 }
 
