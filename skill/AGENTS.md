@@ -108,7 +108,18 @@ This runs the `example` input (or, for a chat, one short conversation) and print
 
 ### 2. Cases: what this agent gets
 
-**Real inputs first.** If the agent's real inputs already exist, replay them: production logs or traces (Agnost, Langfuse, your own logs), a database table of the items it processes, a queue export. Get them as JSONL, JSON or CSV (for a database, a read-only query you show the developer first), then:
+**Real inputs first.** If the agent's real inputs already exist, replay them: production logs or traces (Agnost, Langfuse, your own logs), a database table of the items it processes, a queue export.
+
+If the conversations are already in Agnost, pull them directly (the API key needs the `analytics` scope):
+
+```bash
+export AGNOST_API_KEY=agnost_...
+npx -y create-evals import --from agnost --agent triage --time-range 1w --limit 200
+```
+
+`--agent` filters Agnost's `agent_name` and assigns the profiles to that local binding. Only the production user messages become the simulated user; old assistant answers are not expected outputs, because the current agent answers again during the run. The imported messages stay in the local, gitignored `.create-evals/profiles.json`; check or redact private content before sharing anything.
+
+Otherwise, get the records as JSONL, JSON or CSV (for a database, a read-only query you show the developer first), then:
 
 ```bash
 npx -y create-evals import exports/items.jsonl --input-field payload --agent triage --limit 200

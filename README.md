@@ -35,7 +35,7 @@ run your agent on realistic cases → review every run → group what went wrong
 ```
 
 - **Runs your real code, safely.** Tools that reach the outside world (calendars, payments, email) are pointed at a test account or an in-memory fake. All other network requests are blocked.
-- **Cases come from your code**, or from production inputs replayed with `create-evals import`. Chats get simulated users with goals and moods. Functions and pipelines get inputs aimed at their close calls.
+- **Cases come from your code**, or from production inputs replayed with `create-evals import` (including a direct read-only pull from Agnost). Chats get simulated users with goals and moods. Functions and pipelines get inputs aimed at their close calls.
 - **Every review note quotes the transcript.** The reviewer checks what the agent *said* against what it *did*. It also flags answers that flip between runs and pipeline steps that disagree.
 - **You answer yes or no.** You get one line per case, like `Podium: US lead. Should it qualify? today: no`, and reply `1y 2n 3y`. Each answer becomes a test.
 
