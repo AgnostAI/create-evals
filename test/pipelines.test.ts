@@ -133,6 +133,24 @@ describe("variance", () => {
     expect(JSON.stringify(v)).not.toContain("not in output");
   });
 
+  it("counts failure-mode repeats separately for agents sharing a profile ID", () => {
+    const review = { model: "m", problems: [], simulatorIssues: [], summary: "" };
+    const traces = [
+      trace("t1", "acme", { qualified: false }, { review }),
+      trace("t2", "acme", { qualified: false }, { review }),
+      trace("r1", "acme", { qualified: true }, { agent: "research", review }),
+      trace("r2", "acme", { qualified: false }, { agent: "research", review }),
+    ];
+    const mode = { id: "m", title: "t", should: "s", severity: "high" as const, notes: [] };
+    expect(modeRates({ ...mode, traces: ["t1", "t2"] }, traces)).toEqual([
+      "acme (triage): flagged in 2 of 2 runs",
+    ]);
+    expect(modeRates({ ...mode, traces: ["t1", "r1"] }, traces)).toEqual([
+      "acme (triage): flagged in 1 of 2 runs (same decisions in all; the agent likely erred every time)",
+      "acme (research): flagged in 1 of 2 runs",
+    ]);
+  });
+
   it("gives a failure mode's rate per repeated input", () => {
     const review = (n: number) => ({ model: "m", problems: Array(n).fill({ turn: 0, what: "x", evidence: "x", severity: "high" }), simulatorIssues: [], summary: "" });
     const traces = [trace("d1", "datadog", {}, { review: review(1) }), trace("d2", "datadog", {}, { review: review(1) }), trace("d3", "datadog", {}, { review: review(0) })];
