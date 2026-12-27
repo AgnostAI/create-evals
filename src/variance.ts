@@ -80,6 +80,8 @@ const RANK: Record<FieldKind, number> = { declared: 0, boolean: 1, enum: 2, labe
 /** A decision, as opposed to a detail that moved: declared, or a yes/no or status outside a list (not people[2].x). */
 const isStrong = (f: { field: string; kind: FieldKind }) => f.kind === "declared" || ((f.kind === "boolean" || f.kind === "enum") && !f.field.includes("["));
 
+const inputKey = (t: Trace) => JSON.stringify([t.agent, t.profile.id]);
+
 /**
  * Inputs that ran several times and got different answers (function agents) or mixed reviews (any agent).
  * `decisions` maps an agent to the fields it decides; then only those count. Without it, yes/no fields,
@@ -89,7 +91,7 @@ export function variance(traces: Trace[], decisions: Record<string, string[] | u
   const byInput = new Map<string, Trace[]>();
   for (const t of traces) {
     if (t.ended === "user-error") continue;
-    const key = `${t.agent}\u0000${t.profile.id}`;
+    const key = inputKey(t);
     byInput.set(key, [...(byInput.get(key) ?? []), t]);
   }
   const out: Variance[] = [];
@@ -148,18 +150,23 @@ export function describe(v: Variance, maxFields = 3): string {
  */
 export function modeRates(mode: FailureMode, traces: Trace[], flips: Variance[] = variance(traces)): string[] {
   const byId = new Map(traces.map((t) => [t.id, t]));
-  const inMode = new Map<string, number>();
+  const inMode = new Map<string, { trace: Trace; count: number }>();
   for (const id of mode.traces) {
     const t = byId.get(id);
-    if (t) inMode.set(t.profile.id, (inMode.get(t.profile.id) ?? 0) + 1);
+    if (t) {
+      const key = inputKey(t);
+      inMode.set(key, { trace: t, count: (inMode.get(key)?.count ?? 0) + 1 });
+    }
   }
   const out: string[] = [];
-  for (const [profile, n] of inMode) {
-    const runs = traces.filter((t) => t.profile.id === profile && t.review);
+  for (const [key, { trace, count: n }] of inMode) {
+    const { agent, profile: { id: profile } } = trace;
+    const runs = traces.filter((t) => inputKey(t) === key && t.review);
     if (runs.length < 2) continue;
     const fn = runs[0]!.profile.input !== undefined;
-    const steady = fn && n < runs.length && !flips.some((v) => v.profile === profile && v.strong);
-    out.push(`${profile}: flagged in ${n} of ${runs.length} runs${steady ? " (same decisions in all; the agent likely erred every time)" : ""}`);
+    const steady = fn && n < runs.length && !flips.some((v) => v.agent === agent && v.profile === profile && v.strong);
+    const label = traces.some((t) => t.profile.id === profile && t.agent !== agent) ? `${profile} (${agent})` : profile;
+    out.push(`${label}: flagged in ${n} of ${runs.length} runs${steady ? " (same decisions in all; the agent likely erred every time)" : ""}`);
   }
   return out;
 }
